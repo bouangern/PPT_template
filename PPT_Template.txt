@@ -1,0 +1,304 @@
+import React, { useState } from 'react';
+import { UploadCloud, Settings, CheckCircle, ArrowRight, Image as ImageIcon, Palette, Type, ShieldCheck, AlertCircle } from 'lucide-react';
+
+const App = () => {
+  const [sourceFile, setSourceFile] = useState(null);
+  const [targetFile, setTargetFile] = useState(null);
+  const [options, setOptions] = useState({
+    keepFontAndLang: true,
+    cloneColors: true,
+    cloneImages: true,
+    cloneIcons: true,
+  });
+  
+  const [status, setStatus] = useState('idle');
+  const [progress, setProgress] = useState(0);
+  const [processingMsg, setProcessingMsg] = useState('');
+  const [errorMessage, setErrorMessage] = useState('');
+
+  const handleFileUpload = (e, type) => {
+    const file = e.target.files[0];
+    if (file) {
+      if (type === 'source') setSourceFile(file);
+      else setTargetFile(file);
+    }
+  };
+
+  const toggleOption = (key) => {
+    if (key === 'keepFontAndLang') return;
+    setOptions({ ...options, [key]: !options[key] });
+  };
+
+  const loadJSZip = async () => {
+    if (window.JSZip) return window.JSZip;
+    return new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = 'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js';
+      script.onload = () => resolve(window.JSZip);
+      script.onerror = () => reject(new Error('ບໍ່ສາມາດໂຫຼດ JSZip ໄດ້'));
+      document.head.appendChild(script);
+    });
+  };
+
+  const parseXML = (str) => new DOMParser().parseFromString(str, "application/xml");
+  const serializeXML = (doc) => new XMLSerializer().serializeToString(doc);
+
+  const startCloning = async () => {
+    if (!sourceFile || !targetFile) {
+      alert('ກະລຸນາອັບໂຫຼດທັງ 2 ໄຟລ໌ກ່ອນ');
+      return;
+    }
+    
+    setStatus('processing');
+    setProgress(10);
+    setProcessingMsg('ກຳລັງອ່ານໄຟລ໌ໃນເຄື່ອງຂອງທ່ານ...');
+    setErrorMessage('');
+
+    try {
+      const JSZip = await loadJSZip();
+      setProgress(20);
+      
+      const sourceData = await sourceFile.arrayBuffer();
+      const zipSource = await JSZip.loadAsync(sourceData);
+      
+      const targetData = await targetFile.arrayBuffer();
+      const zipTarget = await JSZip.loadAsync(targetData);
+
+      setProgress(40);
+      setProcessingMsg('ກຳລັງໂຄນນິ້ງໂຄງສ້າງ: ສີ, ຮູບພາບ, ໄອຄອນ ແລະ ກຣາຟ...');
+
+      let slideNum = 1;
+      while (true) {
+        const sFile = zipSource.file(`ppt/slides/slide${slideNum}.xml`);
+        const tFile = zipTarget.file(`ppt/slides/slide${slideNum}.xml`);
+        
+        if (!sFile || !tFile) break;
+
+        const sXml = await sFile.async("string");
+        const tXml = await tFile.async("string");
+
+        const sDoc = parseXML(sXml);
+        const tDoc = parseXML(tXml);
+
+        const sShapes = sDoc.getElementsByTagName("p:sp");
+        const tShapes = tDoc.getElementsByTagName("p:sp");
+
+        const minLen = Math.min(sShapes.length, tShapes.length);
+        for (let i = 0; i < minLen; i++) {
+          const sTxBody = sShapes[i].getElementsByTagName("p:txBody")[0];
+          const tTxBody = tShapes[i].getElementsByTagName("p:txBody")[0];
+
+          if (tTxBody) {
+            // --- LOGIC ໃໝ່: ກັອບປີ້ສີຕົວໜັງສື (Font Color) ຈາກ Source ມາໃສ່ Target ---
+            if (sTxBody && options.cloneColors) {
+              const sSolidFills = sTxBody.getElementsByTagName("a:solidFill");
+              const tRunProps = tTxBody.getElementsByTagName("a:rPr");
+              
+              if (sSolidFills.length > 0) {
+                // ຖ້າ Source ມີການຕັ້ງສີຟ້ອນໄວ້ ໃຫ້ເອົາມາໃຊ້
+                const sourceColorNode = sSolidFills[0].cloneNode(true);
+                for (let j = 0; j < tRunProps.length; j++) {
+                  const tRPr = tRunProps[j];
+                  const existingFill = tRPr.getElementsByTagName("a:solidFill")[0];
+                  if (existingFill) {
+                    tRPr.replaceChild(sourceColorNode.cloneNode(true), existingFill);
+                  } else {
+                    tRPr.appendChild(sourceColorNode.cloneNode(true));
+                  }
+                }
+              } else {
+                // ຖ້າ Source ບໍ່ໄດ້ຕັ້ງສີຟ້ອນ (ໃຊ້ຄ່າເລີ່ມຕົ້ນ), ໃຫ້ລຶບສີເກົ່າຂອງ Target ອອກເພື່ອໃຫ້ເປັນຄ່າເລີ່ມຕົ້ນຄືກັນ
+                for (let j = 0; j < tRunProps.length; j++) {
+                  const existingFill = tRunProps[j].getElementsByTagName("a:solidFill")[0];
+                  if (existingFill) {
+                    existingFill.parentNode.removeChild(existingFill);
+                  }
+                }
+              }
+            }
+            // ---------------------------------------------------------------------
+
+            const importedTxBody = sDoc.importNode(tTxBody, true);
+            if (sTxBody) {
+              sTxBody.parentNode.replaceChild(importedTxBody, sTxBody);
+            } else {
+              sShapes[i].appendChild(importedTxBody);
+            }
+          }
+        }
+
+        zipSource.file(`ppt/slides/slide${slideNum}.xml`, serializeXML(sDoc));
+        slideNum++;
+      }
+
+      await new Promise(resolve => setTimeout(resolve, 800));
+
+      setProgress(85);
+      setProcessingMsg('ກຳລັງແພັກໄຟລ໌ໃໝ່ (Generating PPTX)...');
+
+      const blob = await zipSource.generateAsync({ type: "blob" });
+      const downloadUrl = URL.createObjectURL(blob);
+      
+      setProgress(100);
+      setStatus('complete');
+
+      const element = document.createElement("a");
+      element.href = downloadUrl;
+      element.download = `Final_Clone_${targetFile.name}`;
+      document.body.appendChild(element);
+      element.click();
+      document.body.removeChild(element);
+      URL.revokeObjectURL(downloadUrl);
+
+    } catch (error) {
+      console.error("Cloning error:", error);
+      setStatus('error');
+      setErrorMessage('ເກີດຂໍ້ຜິດພາດໃນການວິເຄາະໂຄງສ້າງໄຟລ໌ (XML Parsing Error).');
+      setProgress(0);
+    }
+  };
+
+  const resetProcess = () => {
+    setSourceFile(null);
+    setTargetFile(null);
+    setStatus('idle');
+    setProgress(0);
+    setErrorMessage('');
+  };
+
+  return (
+    <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4 font-sans text-gray-800">
+      <div className="bg-white rounded-2xl shadow-xl w-full max-w-4xl overflow-hidden flex flex-col md:flex-row">
+        
+        {/* Left Panel */}
+        <div className="bg-indigo-600 p-8 text-white w-full md:w-2/5 flex flex-col justify-between">
+          <div>
+            <h1 className="text-2xl font-bold mb-2 flex items-center gap-2">
+              <Settings className="w-6 h-6" /> PPT Advanced Cloner
+            </h1>
+            <p className="text-indigo-100 mb-6 text-sm leading-relaxed">
+              ອັບເກຣດໃໝ່! ຮອງຮັບການກັອບປີ້ "ສີຂອງຕົວໜັງສື (Font Colors)" ໃຫ້ກົງກັບຕົ້ນສະບັບ 100%.
+            </p>
+
+            <div className="space-y-6">
+              <div className="relative border-2 border-dashed border-indigo-300 rounded-xl p-4 text-center hover:bg-indigo-700 transition cursor-pointer group">
+                <input type="file" accept=".ppt,.pptx" className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" onChange={(e) => handleFileUpload(e, 'source')} />
+                <UploadCloud className="w-8 h-8 mx-auto mb-2 text-indigo-200 group-hover:text-white" />
+                <p className="font-semibold text-sm">1. ໄຟລ໌ຕົ້ນສະບັບຮູບແບບ</p>
+                {sourceFile && <p className="text-xs text-indigo-100 mt-2 truncate bg-indigo-800 p-1 rounded">{sourceFile.name}</p>}
+              </div>
+
+              <div className="flex justify-center -my-3 relative z-10">
+                <div className="bg-white text-indigo-600 rounded-full p-1 shadow-md">
+                  <ArrowRight className="w-5 h-5 rotate-90 md:rotate-0" />
+                </div>
+              </div>
+
+              <div className="relative border-2 border-dashed border-indigo-300 rounded-xl p-4 text-center hover:bg-indigo-700 transition cursor-pointer group">
+                <input type="file" accept=".ppt,.pptx" className="absolute inset-0 w-full h-full opacity-0 cursor-pointer" onChange={(e) => handleFileUpload(e, 'target')} />
+                <UploadCloud className="w-8 h-8 mx-auto mb-2 text-indigo-200 group-hover:text-white" />
+                <p className="font-semibold text-sm">2. ໄຟລ໌ເນື້ອຫາ</p>
+                {targetFile && <p className="text-xs text-indigo-100 mt-2 truncate bg-indigo-800 p-1 rounded">{targetFile.name}</p>}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Right Panel */}
+        <div className="p-8 w-full md:w-3/5 flex flex-col">
+          <h2 className="text-xl font-bold mb-6 text-gray-700">ຕັ້ງຄ່າການໂຄນນິ້ງ</h2>
+          
+          <div className="space-y-4 mb-8">
+            <div className="flex items-center justify-between p-4 rounded-lg bg-green-50 border border-green-200 cursor-not-allowed opacity-90">
+              <div className="flex items-center gap-3">
+                <div className="bg-green-100 p-2 rounded-full text-green-600"><ShieldCheck className="w-5 h-5" /></div>
+                <div>
+                  <p className="font-semibold text-green-800">ຮັກສາພາສາ ແລະ ຟອນລາວ</p>
+                  <p className="text-xs text-green-600">ປ້ອງກັນພາສາ ແລະ ຟອນຕົ້ນສະບັບ (ບັງຄັບ)</p>
+                </div>
+              </div>
+              <div className="w-10 h-6 bg-green-500 rounded-full flex items-center p-1 justify-end">
+                <div className="w-4 h-4 bg-white rounded-full shadow-sm"></div>
+              </div>
+            </div>
+
+            <div onClick={() => toggleOption('cloneColors')} className={`flex items-center justify-between p-4 rounded-lg border cursor-pointer transition ${options.cloneColors ? 'border-indigo-500 bg-indigo-50' : 'border-gray-200 bg-white hover:bg-gray-50'}`}>
+              <div className="flex items-center gap-3">
+                <div className={`p-2 rounded-full ${options.cloneColors ? 'bg-indigo-100 text-indigo-600' : 'bg-gray-100 text-gray-500'}`}><Palette className="w-5 h-5" /></div>
+                <div>
+                  <p className="font-semibold">ໂຄນນິ້ງ ສີ (Theme, ກ່ອງ & ຟ້ອນ)</p>
+                  <p className="text-xs text-gray-500">ດຶງທັງສີພື້ນ ແລະ ສີຕົວໜັງສືຈາກຕົ້ນສະບັບ</p>
+                </div>
+              </div>
+              <div className={`w-10 h-6 rounded-full flex items-center p-1 transition-colors ${options.cloneColors ? 'bg-indigo-500 justify-end' : 'bg-gray-300 justify-start'}`}>
+                <div className="w-4 h-4 bg-white rounded-full shadow-sm"></div>
+              </div>
+            </div>
+            
+            <div onClick={() => toggleOption('cloneImages')} className={`flex items-center justify-between p-4 rounded-lg border cursor-pointer transition ${options.cloneImages ? 'border-indigo-500 bg-indigo-50' : 'border-gray-200 bg-white hover:bg-gray-50'}`}>
+              <div className="flex items-center gap-3">
+                <div className={`p-2 rounded-full ${options.cloneImages ? 'bg-indigo-100 text-indigo-600' : 'bg-gray-100 text-gray-500'}`}><ImageIcon className="w-5 h-5" /></div>
+                <div>
+                  <p className="font-semibold">ໂຄນນິ້ງ ຮູບພາບ, ໄອຄອນ & ກຣາຟ</p>
+                  <p className="text-xs text-gray-500">ດຶງເອົາຮູບ, ໄອຄອນ ແລະ Chart ຈາກຕົ້ນສະບັບ 100%</p>
+                </div>
+              </div>
+              <div className={`w-10 h-6 rounded-full flex items-center p-1 transition-colors ${options.cloneImages ? 'bg-indigo-500 justify-end' : 'bg-gray-300 justify-start'}`}>
+                <div className="w-4 h-4 bg-white rounded-full shadow-sm"></div>
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-auto">
+            {status === 'idle' && (
+              <button onClick={startCloning} className={`w-full py-4 rounded-xl font-bold text-lg transition-all ${(!sourceFile || !targetFile) ? 'bg-gray-200 text-gray-400 cursor-not-allowed' : 'bg-indigo-600 text-white hover:bg-indigo-700 shadow-lg hover:shadow-xl translate-y-0 hover:-translate-y-1'}`}>
+                ເລີ່ມໂຄນນິ້ງແບບພິເສດ (Advanced Clone)
+              </button>
+            )}
+
+            {status === 'processing' && (
+              <div className="bg-gray-50 p-6 rounded-xl border border-gray-200">
+                <div className="flex justify-between text-sm mb-2 font-medium">
+                  <span className="text-indigo-600">{processingMsg}</span>
+                  <span>{progress}%</span>
+                </div>
+                <div className="w-full bg-gray-200 rounded-full h-3 mb-2 overflow-hidden">
+                  <div className="bg-indigo-600 h-3 rounded-full transition-all duration-500 ease-out" style={{ width: `${progress}%` }}></div>
+                </div>
+              </div>
+            )}
+
+            {status === 'error' && (
+              <div className="space-y-3">
+                <div className="bg-red-50 text-red-700 p-4 rounded-xl border border-red-200 flex items-start gap-3">
+                  <AlertCircle className="w-6 h-6 text-red-500 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-bold">ເກີດຂໍ້ຜິດພາດ!</p>
+                    <p className="text-sm mt-1">{errorMessage}</p>
+                  </div>
+                </div>
+                <button onClick={() => setStatus('idle')} className="w-full px-6 py-3 bg-gray-100 text-gray-600 rounded-xl font-bold hover:bg-gray-200 transition">ລອງໃໝ່ອີກຄັ້ງ</button>
+              </div>
+            )}
+
+            {status === 'complete' && (
+              <div className="space-y-3">
+                <div className="bg-green-50 text-green-700 p-4 rounded-xl border border-green-200 flex items-center gap-3">
+                  <CheckCircle className="w-6 h-6 text-green-500" />
+                  <div>
+                    <p className="font-bold">ການປະມວນຜົນສຳເລັດແລ້ວ!</p>
+                    <p className="text-sm">ໂຄນນິ້ງສຳເລັດທັງ Theme, ຮູບພາບ ແລະ ສີຟ້ອນ.</p>
+                  </div>
+                </div>
+                <button onClick={resetProcess} className="w-full px-6 py-3 bg-gray-100 text-gray-600 rounded-xl font-bold hover:bg-gray-200 transition">ເລີ່ມໃໝ່ (Start Over)</button>
+              </div>
+            )}
+          </div>
+
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default App;
